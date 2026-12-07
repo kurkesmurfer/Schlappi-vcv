@@ -56,7 +56,9 @@ create_plugin(
 
 # Rename output file to include version — internal archive dir stays SchlappiEngineering/ to match slug
 # Guard: simulator SDK's plugin.cmake does not create a 'plugin' target
-if(TARGET plugin)
+# Standalone builds only: the 2.3 simulator adds this directory as a subproject
+# and has its own `plugin` target, but builds no .mmplugin to rename.
+if(PROJECT_IS_TOP_LEVEL AND TARGET plugin)
 add_custom_command(TARGET plugin POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E rename
                 ${INSTALL_DIR}/SchlappiEngineering.mmplugin
