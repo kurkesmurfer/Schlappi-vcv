@@ -81,10 +81,11 @@ struct BTMX : Module {
 		configInput(IN_INPUT + 6, "In 7");
 		configInput(IN_INPUT + 7, "In 8");
 		configOutput(STEP_OUTPUT, "Step");
-        configOutput(MIX_OUTPUT + 0, "Mix 1 ★ 5");
-        configOutput(MIX_OUTPUT + 1, "Mix 2 ★ 6");
-        configOutput(MIX_OUTPUT + 2, "Mix 3 ★ 7");
-		configOutput(MIX_OUTPUT + 3, "Mix 4 ★ 8");
+        // The MetaModule font has no ★ glyph: plain * instead.
+        configOutput(MIX_OUTPUT + 0, "Mix 1 * 5");
+        configOutput(MIX_OUTPUT + 1, "Mix 2 * 6");
+        configOutput(MIX_OUTPUT + 2, "Mix 3 * 7");
+		configOutput(MIX_OUTPUT + 3, "Mix 4 * 8");
 
         for (auto& trigger : triggers) {
             trigger.reset();
