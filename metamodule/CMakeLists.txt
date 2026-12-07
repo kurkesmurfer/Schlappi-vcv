@@ -24,13 +24,6 @@ project(SchlappiEngineeringMetaModulePlugin
 
 file(READ "${CMAKE_CURRENT_LIST_DIR}/plugin.json" _plugin_json)
 string(JSON _plugin_version GET "${_plugin_json}" "version")
-string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _ "${_plugin_version}")
-math(EXPR _patch "${CMAKE_MATCH_3} + 1")
-set(_plugin_version "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${_patch}")
-string(REPLACE "\"version\": \"${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3}\""
-               "\"version\": \"${_plugin_version}\""
-               _plugin_json_new "${_plugin_json}")
-file(WRITE "${CMAKE_CURRENT_LIST_DIR}/plugin.json" "${_plugin_json_new}")
 message("Plugin version: ${_plugin_version}")
 
 add_library(schlappiengineering STATIC)
@@ -39,10 +32,10 @@ set (SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/../src)
 
 target_sources(schlappiengineering
         PRIVATE
-        ${SOURCE_DIR}/btfld.cpp
-        ${SOURCE_DIR}/btmx.cpp
+        ${SOURCE_DIR}/metamodule/btfld.cpp
+        ${SOURCE_DIR}/metamodule/btmx.cpp
         ${SOURCE_DIR}/plugin.cpp
-        ${SOURCE_DIR}/nibbler.cpp
+        ${SOURCE_DIR}/metamodule/nibbler.cpp
         ${SOURCE_DIR}/plugin.hpp
 )
 

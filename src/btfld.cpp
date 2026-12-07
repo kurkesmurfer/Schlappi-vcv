@@ -1,9 +1,13 @@
 #include "plugin.hpp"
 #include "widgets/schlappi_widgets.hpp"
 #include <cmath>
+#include <math.h>
 #include <array>
+#include <vector>
 
 #define NIBBLE 4
+#define BTFLD_UPSAMPLE_RATE 8
+#define BTFLD_UPSAMPLE_QUALITY 12
 
 struct ACCouplingFilter {
     ACCouplingFilter() : xPrev(0), yPrev(0), scalar(0) {}
@@ -22,41 +26,8 @@ public:
     float xPrev, yPrev, scalar;
 };
 
-#if defined(METAMODULE) || defined(BTFLD_BASE_RATE)
-
-struct OnePoleLP {
-    OnePoleLP() : y(0), alpha(0) {}
-
-    void setCutoff(float fc, float sampleRate) {
-        alpha = std::exp(-2.f * M_PI * fc / sampleRate);
-    }
-
-    float process(float x) {
-        y = (1.f - alpha) * x + alpha * y;
-        return y;
-    }
-public:
-    float y, alpha;
-};
-
-// Antiderivative of frac(1.6·v) with respect to v.
-// f(v) = frac(1.6v),  F(v) = (r² + n) × 0.3125
-// where s = 1.6v, n = floor(s), r = s - n.
-// F is continuous and piecewise-quadratic across all fold boundaries.
-static inline float adaa_antideriv(float v) {
-    float s = 1.6f * v;
-    float n = floorf(s);
-    float r = s - n;
-    return (r * r + n) * 0.3125f;
-}
-
-#else // original oversampled path
-
-#define BTFLD_UPSAMPLE_RATE 8
-#define BTFLD_UPSAMPLE_QUALITY 12
-
 struct BitCalculator {
-    int shiftAmount;
+    int stepSize;
     int delayBeforeGoingHigh = BTFLD_UPSAMPLE_RATE * 1.5f;
     int counter;
     int lastOddValue;
@@ -82,14 +53,12 @@ struct BitCalculator {
     }
 
     float process(float input) {
-        if (oddTracker(static_cast<int>(input) >> shiftAmount)) {
+        if (oddTracker(static_cast<int>(input) / stepSize)) {
             return static_cast<float>(1.f);
         }
         return 0.f;
     }
 };
-
-#endif
 
 struct Btfld : Module {
 	enum ParamId {
@@ -121,37 +90,26 @@ struct Btfld : Module {
 		LIGHTS_LEN
 	};
 
-    float feedback = 0.f;
+    float feedback;
+    float previousInputSignal;
+    int previousSteps;
+    std::array<float, NIBBLE> bits;
+    std::array<float, NIBBLE> bitFilter;
+    const int OVERSAMPLING = 512;
+
     ACCouplingFilter stepFilter;
     ACCouplingFilter sawFilter;
-
-    int lightDivider = 0;
-    static constexpr int LIGHT_DIVIDER = 256;
-
-#if defined(METAMODULE) || defined(BTFLD_BASE_RATE)
-
-    float v_prev = 0.f;
-    float F_prev = 0.f;
-    OnePoleLP sawLP;
-    OnePoleLP stepLP;
-
-#else // original oversampled path
-
-    float previousInputSignal = 0.f;
-    int previousSteps = 0;
-    std::array<float, NIBBLE> bits = {};
-    std::array<float, NIBBLE> bitFilter = {};
 
     dsp::Upsampler<BTFLD_UPSAMPLE_RATE, BTFLD_UPSAMPLE_QUALITY> inputUpsampler{0.5f};
     dsp::Upsampler<BTFLD_UPSAMPLE_RATE, BTFLD_UPSAMPLE_QUALITY> cvUpsampler{0.5f};
     dsp::Upsampler<BTFLD_UPSAMPLE_RATE, BTFLD_UPSAMPLE_QUALITY> injectUpsampler{0.5f};
 
-    std::array<float, BTFLD_UPSAMPLE_RATE> upsampledInput = {};
-    std::array<float, BTFLD_UPSAMPLE_RATE> upsampledCV = {};
-    std::array<float, BTFLD_UPSAMPLE_RATE> upsampledInject = {};
-    std::array<float, BTFLD_UPSAMPLE_RATE> workingBuffer = {};
-    std::array<float, BTFLD_UPSAMPLE_RATE> upsampledStepOut = {};
-    std::array<float, BTFLD_UPSAMPLE_RATE> upsampledSaw = {};
+    std::array<float, BTFLD_UPSAMPLE_RATE> upsampledInput;
+    std::array<float, BTFLD_UPSAMPLE_RATE> upsampledCV;
+    std::array<float, BTFLD_UPSAMPLE_RATE> upsampledInject;
+    std::array<float, BTFLD_UPSAMPLE_RATE> workingBuffer;
+    std::array<float, BTFLD_UPSAMPLE_RATE> upsampledStepOut;
+    std::array<float, BTFLD_UPSAMPLE_RATE> upsampledSaw;
 
     std::array<dsp::Decimator<BTFLD_UPSAMPLE_RATE, BTFLD_UPSAMPLE_QUALITY>, 4> downsamplers;
     dsp::Decimator<BTFLD_UPSAMPLE_RATE, BTFLD_UPSAMPLE_QUALITY> stepDownsampler;
@@ -160,8 +118,6 @@ struct Btfld : Module {
     std::array<BitCalculator, NIBBLE> bitCalculators;
 
     float upsamplerGain, downsamplerGain;
-
-#endif
 
 	Btfld() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -178,8 +134,9 @@ struct Btfld : Module {
         configOutput(BIT_OUTPUT, "Out bit 1");
         configOutput(STEP_OUT_OUTPUT, "Step");
 
-#if !defined(METAMODULE) && !defined(BTFLD_BASE_RATE)
         std::fill(workingBuffer.begin(), workingBuffer.end(), 0.f);
+
+        feedback = 0; previousSteps = 0; previousInputSignal = 0;
 
         float kernelSum = 0;
         for (auto i = 0; i < BTFLD_UPSAMPLE_RATE * BTFLD_UPSAMPLE_QUALITY; ++i) {
@@ -192,147 +149,60 @@ struct Btfld : Module {
         }
         downsamplerGain = 1.f / kernelSum;
 
-        bitCalculators[0].shiftAmount = 0;
-        bitCalculators[1].shiftAmount = 1;
-        bitCalculators[2].shiftAmount = 2;
-        bitCalculators[3].shiftAmount = 3;
-#endif
+        bitCalculators[0].stepSize = 1;
+        bitCalculators[1].stepSize = 2;
+        bitCalculators[2].stepSize = 4;
+        bitCalculators[3].stepSize = 8;
     }
 
     void onSampleRateChange(const SampleRateChangeEvent& e) override {
         stepFilter.setDecay(0.25f * e.sampleRate);
         sawFilter.setDecay(0.25f * e.sampleRate);
-#if defined(METAMODULE) || defined(BTFLD_BASE_RATE)
-        sawLP.setCutoff(10000.f, e.sampleRate);
-        stepLP.setCutoff(10000.f, e.sampleRate);
-#else
+
         for (auto& b : bits) { b = 0; }
         for (auto& b : bitFilter) { b = 0; }
-#endif
+    }
+
+    float saturate(float x) {
+        return std::min(std::max(0.f, x), 11.7f);
     }
 
     void setPosNegLight(int light, float voltage, float sampleTime) {
+        // red is negative, blue is positive
         lights[light + 0].setBrightnessSmooth(std::min(std::max(0.f, -voltage), 5.f) * 0.2f, sampleTime);
         lights[light + 2].setBrightnessSmooth(std::min(std::max(0.f, voltage), 5.f) * 0.2f, sampleTime);
     }
 
     void process(const ProcessArgs& args) override {
-#if defined(METAMODULE) && defined(__arm__)
-        { uint32_t fpscr; asm volatile("vmrs %0, fpscr" : "=r"(fpscr)); fpscr |= (1u << 24); asm volatile("vmsr fpscr, %0" : : "r"(fpscr)); }
-#endif
-        const bool updateLights = (++lightDivider >= LIGHT_DIVIDER);
-        if (updateLights) lightDivider = 0;
-        const float lightDeltaTime = args.sampleTime * LIGHT_DIVIDER;
-
-#if defined(METAMODULE) || defined(BTFLD_BASE_RATE)
-
-        // Gain
-        auto cvInput = inputs[CV_INPUT].isConnected() ? inputs[CV_INPUT].getVoltage() : feedback;
-        auto gain = params[GAIN_PARAM].getValue() + params[CV_PARAM].getValue() * cvInput * 0.1f;
-        if (updateLights) setPosNegLight(CV_INDICATOR_LIGHT, params[CV_PARAM].getValue() * cvInput, lightDeltaTime);
-
-        // Input
-        auto inputSignal = inputs[INPUT_INPUT].isConnected() ? inputs[INPUT_INPUT].getVoltage() : 0.f;
-        auto bipolar = params[RANGE_PARAM].getValue() > 0.5f;
-        if (updateLights) setPosNegLight(INPUT_INDICATOR_LIGHT, inputSignal, lightDeltaTime);
-
-        // Inject
-        auto inject = inputs[INJECT_INPUT].isConnected() ? inputs[INJECT_INPUT].getVoltage() : 0.f;
-        if (updateLights) setPosNegLight(INJECT_INDICATOR_LIGHT, inject, lightDeltaTime);
-
-        // Saturated pre-quantizer signal v ∈ [0, 11.7]
-        float v = inputSignal * gain + (bipolar ? 5.f : 0.f) + inject;
-        v = std::min(std::max(0.f, v), 11.7f);
-
-        // ADAA bandlimited sawtooth: average of frac(1.6·v) over [v_prev, v]
-        float F = adaa_antideriv(v);
-        float saw;
-        float dv = v - v_prev;
-        if (std::abs(dv) < 1e-6f) {
-            float s = 1.6f * v;
-            saw = s - floorf(s);
-        } else {
-            saw = (F - F_prev) / dv;
-        }
-        v_prev = v;
-        F_prev = F;
-
-        // Quantizer: integer step index and bit outputs
-        float scaled = 1.6f * v;
-        int step = static_cast<int>(scaled);
-        if (step > 15) step = 15;
-
-        for (int b = 0; b < NIBBLE; ++b) {
-            float bit = ((step >> b) & 1) ? 1.f : 0.f;
-            outputs[BIT_OUTPUT + b].setVoltage(bit * 10.f - (bipolar ? 5.f : 0.f));
-            if (updateLights) lights[BIT_INDICATOR_LIGHT + b].setBrightnessSmooth(bit, lightDeltaTime);
-        }
-
-        // Step output
-        float steps = static_cast<float>(step);
-        float rescaledSteps = steps * (10.f / 16.f);
-        auto filteredSteps = stepFilter.process(rescaledSteps);
-        auto smoothedSteps = stepLP.process(bipolar ? filteredSteps : rescaledSteps);
-        outputs[STEP_OUT_OUTPUT].setVoltage(smoothedSteps);
-
-        if (updateLights) {
-            for (int l = 0; l < 8; ++l) {
-                auto brightness = 0.f;
-                if (bipolar && l < 4) {
-                    brightness += l * 2 > steps ? 0.5f : 0.f;
-                    brightness += l * 2 + 1 > steps ? 0.5f : 0.f;
-                } else {
-                    brightness += l * 2 <= steps ? 0.5f : 0.f;
-                    brightness += l * 2 + 1 <= steps ? 0.5f : 0.f;
-                }
-                lights[LEVEL_LIGHT + l].setBrightnessSmooth(brightness, lightDeltaTime);
-            }
-        }
-
-        // SAW output: ADAA result ∈ [0,1), scaled to voltage, AC-coupled in bipolar, LP smoothed
-        saw *= 10.f;
-        auto filteredSaw = sawFilter.process(saw);
-        auto smoothedSaw = sawLP.process(bipolar ? filteredSaw : saw);
-        feedback = std::min(std::max(-12.f, smoothedSaw), 12.f);
-
-        if (updateLights) setPosNegLight(SAW_INDICATOR_LIGHT, feedback, lightDeltaTime);
-        outputs[SAW_OUTPUT].setVoltage(feedback);
-
-#else // original oversampled path
-
         auto cvInput = inputs[CV_INPUT].isConnected() ? inputs[CV_INPUT].getVoltage() : feedback;
         auto gain = params[GAIN_PARAM].getValue() + params[CV_PARAM].getValue() * cvInput * 0.1f;
 
         cvUpsampler.process(gain * upsamplerGain, upsampledCV.data());
 
-        if (updateLights) setPosNegLight(CV_INDICATOR_LIGHT, params[CV_PARAM].getValue() * cvInput, lightDeltaTime);
+        setPosNegLight(CV_INDICATOR_LIGHT, params[CV_PARAM].getValue() * cvInput, args.sampleTime);
 
-        auto inputSignal = inputs[INPUT_INPUT].isConnected() ? inputs[INPUT_INPUT].getVoltage() : 0.f;
+
+        auto inputSignal = inputs[INPUT_INPUT].getVoltage();
         auto bipolar = params[RANGE_PARAM].getValue() > 0.5f;
-        if (updateLights) setPosNegLight(INPUT_INDICATOR_LIGHT, inputSignal, lightDeltaTime);
+        setPosNegLight(INPUT_INDICATOR_LIGHT, inputSignal, args.sampleTime);
 
-        if (inputs[INPUT_INPUT].isConnected()) {
-            inputUpsampler.process(inputSignal * upsamplerGain, upsampledInput.data());
-        } else {
-            upsampledInput.fill(0.f);
-        }
+
+        inputUpsampler.process(inputSignal * upsamplerGain, upsampledInput.data());
 
         auto inject = inputs[INJECT_INPUT].getVoltage();
-        if (updateLights) setPosNegLight(INJECT_INDICATOR_LIGHT, inject, lightDeltaTime);
+        setPosNegLight(INJECT_INDICATOR_LIGHT, inject, args.sampleTime);
 
-        if (inputs[INJECT_INPUT].isConnected()) {
-            injectUpsampler.process(inject * upsamplerGain, upsampledInject.data());
-        } else {
-            upsampledInject.fill(0.f);
-        }
+        injectUpsampler.process(inject * upsamplerGain, upsampledInject.data());
 
         for (auto ss = 0; ss < BTFLD_UPSAMPLE_RATE; ++ss) {
             upsampledInput[ss] *= upsampledCV[ss];
             upsampledInput[ss] += bipolar ? 5.f : 0.f;
             upsampledInput[ss] += upsampledInject[ss];
 
-            upsampledInput[ss] = std::min(std::max(0.f, upsampledInput[ss]), 11.7f);
+            upsampledInput[ss] = saturate(upsampledInput[ss]);
+
             upsampledInput[ss] *= (16.f / 10.f);
+
 
             upsampledStepOut[ss] = std::max(upsampledInput[ss] - 15.99f, 0.f);
             upsampledInput[ss] = std::min(upsampledInput[ss], 15.99f);
@@ -340,6 +210,8 @@ struct Btfld : Module {
             upsampledStepOut[ss] += std::floor(upsampledInput[ss]);
             upsampledSaw[ss] = std::min(std::max(0.f, upsampledInput[ss] - upsampledStepOut[ss]), 1.1f);
         }
+
+
 
         for (auto b = 0; b < NIBBLE; ++b) {
             for (int ss = 0; ss < BTFLD_UPSAMPLE_RATE; ++ss) {
@@ -350,25 +222,26 @@ struct Btfld : Module {
 
         for (auto i = 0; i < NIBBLE; ++i) {
             outputs[BIT_OUTPUT + i].setVoltage(bits[i] * 10.f - (bipolar ? 5.f : 0.f));
-            if (updateLights) lights[BIT_INDICATOR_LIGHT + i].setBrightnessSmooth(bits[i], lightDeltaTime);
+            lights[BIT_INDICATOR_LIGHT + i].setBrightnessSmooth(bits[i], args.sampleTime);
         }
 
         float steps = stepDownsampler.process(upsampledStepOut.data()) * downsamplerGain;
         float saw = sawDownsampler.process(upsampledSaw.data()) * downsamplerGain;
 
-        if (updateLights) {
-            for (int l = 0; l < 8; ++l) {
-                auto brightness = 0.f;
-                if (bipolar && l < 4) {
-                    brightness += l * 2 > steps ? 0.5f : 0.f;
-                    brightness += l * 2 + 1 > steps ? 0.5f : 0.f;
-                } else {
-                    brightness += l * 2 <= steps ? 0.5f : 0.f;
-                    brightness += l * 2 + 1 <= steps ? 0.5f : 0.f;
-                }
-                lights[LEVEL_LIGHT + l].setBrightnessSmooth(brightness, lightDeltaTime);
+        for (int l = 0; l < 8; ++l) {
+            // each light covers 2 steps
+            auto brightness = 0.f;
+            if (bipolar && l < 4) {
+                // if bipolar, invert the lower half of the lights to have a "measuring from the midpoint" effect
+                brightness += l * 2 > steps ? 0.5f : 0.f;
+                brightness += l * 2 + 1 > steps ? 0.5f : 0.f;
+            } else {
+                brightness += l * 2 <= steps ? 0.5f : 0.f;
+                brightness += l * 2 + 1 <= steps ? 0.5f : 0.f;
             }
+            lights[LEVEL_LIGHT + l].setBrightnessSmooth(brightness, args.sampleTime);
         }
+
 
         saw *= 10.f;
         auto rescaledSteps = steps * (10.f / 16.f);
@@ -379,10 +252,8 @@ struct Btfld : Module {
 
         previousInputSignal = inputSignal;
         previousSteps = steps;
-        if (updateLights) setPosNegLight(SAW_INDICATOR_LIGHT, feedback, lightDeltaTime);
+        setPosNegLight(SAW_INDICATOR_LIGHT, feedback, args.sampleTime);
         outputs[SAW_OUTPUT].setVoltage(feedback);
-
-#endif
     }
 };
 

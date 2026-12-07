@@ -11,19 +11,37 @@
       "slug": "BTFLD",
       "name": "BTFLD",
       "description": "BTFLD (Bit Fold) — MetaModule-optimised build for side-by-side comparison.",
-      "tags": ["Distortion", "Waveshaper", "Logic"]
+      "tags": [
+        "Distortion",
+        "Waveshaper",
+        "Logic"
+      ]
     },
     {
       "slug": "BTMX",
       "name": "BTMX",
       "description": "BTMX (BitMix) — MetaModule-optimised build for side-by-side comparison.",
-      "tags": ["Logic"]
+      "tags": [
+        "Logic"
+      ]
     },
     {
       "slug": "Nibbler",
       "name": "Nibbler",
       "description": "Nibbler — MetaModule-optimised build for side-by-side comparison.",
-      "tags": ["Clock modulator", "Logic"]
+      "tags": [
+        "Clock modulator",
+        "Logic"
+      ]
+    },
+    {
+      "slug": "BTFLDtest",
+      "name": "BTFLDtest",
+      "description": "BTFLD quality comparison tool (VCV only): switch between 5 oversampling quality levels at runtime.",
+      "tags": [
+        "Distortion",
+        "Waveshaper"
+      ]
     }
   ]
 }

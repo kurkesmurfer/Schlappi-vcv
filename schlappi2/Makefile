@@ -1,15 +1,11 @@
-RACK_DIR ?= ../..
+# Schlappi2: the MetaModule implementation (../src/metamodule) built as a
+# separate VCV plugin, for side-by-side comparison with the original.
+RACK_DIR ?= ../../../Rack-SDK
 
-# Include path for plugin.hpp and shared headers
 FLAGS += -I../src
 
-# Enable MetaModule-optimised DSP paths for VCVRack comparison
-CXXFLAGS += -DNIBBLER_BASE_RATE
-
-SOURCES += src/plugin.cpp
-SOURCES += ../src/btfld.cpp
-SOURCES += ../src/btmx.cpp
-SOURCES += ../src/nibbler.cpp
+SOURCES += $(wildcard src/*.cpp)
+SOURCES += $(wildcard ../src/metamodule/*.cpp)
 
 DISTRIBUTABLES += res
 DISTRIBUTABLES += $(wildcard LICENSE*)
