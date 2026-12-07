@@ -4,3 +4,4 @@ dist/
 plugin.dylib
 src/*.d
 src/*.o
+src/metamodule/
